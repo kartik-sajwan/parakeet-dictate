@@ -283,8 +283,8 @@ def tokenize(words, code):
             return Tok(URL_JOIN[k], "sym", TIGHT, joiner=True)
         if k == ("<eou>",):
             txt = EOU_IN_CODE if code else EOU_IN_PROSE
-            if not txt or not toks or toks[-1].eos:
-                return Tok("", "end")
+            if not txt or not toks or toks[-1].eos or re.search(r"[.?!]$", toks[-1].text):
+                return Tok("", "end")  # nothing to add: the model already ended the sentence
             return Tok(txt, "sym", LEFT, eos=txt in EOS)
         if k == ("dot",):
             if code or (_is_num(prev_text()) and _is_num(nxt)) or _suffix_chain(keys, i):
@@ -410,6 +410,8 @@ def render(toks, code):
 def clean(raw, code=False):
     t = raw.replace("\u2019", "'")
     t = re.sub(r"\s*<EOU>\s*", " <EOU> ", t, flags=re.I)
+    if code:  # models that punctuate (tdt_ctc, Nemotron): drop their punctuation and capitals
+        t = re.sub(r"(?<=\w)[.,;:!?]+(?=\s|$)", "", t).lower()
     t = re.split(r"\bscratch that\b", t, flags=re.I)[-1]
     t = re.sub(r"\b(?:um+|uh+|uhm+|erm+)\b[,.]?\s*", "", t, flags=re.I)
     t = re.sub(r"\bspell((?:\s+[a-z0-9]\b){2,})", lambda m: "".join(m.group(1).split()), t, flags=re.I)
