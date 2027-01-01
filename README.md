@@ -5,17 +5,18 @@
 
 Push-to-talk dictation for Windows and macOS. Hold a key, speak, release: the text is pasted into whatever window has focus.
 
-Speech recognition runs locally with [parakeet.cpp](https://github.com/mudler/parakeet.cpp) and NVIDIA's `parakeet_realtime_eou_120m-v1` model. Audio never leaves your machine (the server listens on `127.0.0.1`).
+Speech recognition runs locally with [parakeet.cpp](https://github.com/mudler/parakeet.cpp), using NVIDIA's `parakeet_realtime_eou_120m-v1`, Nemotron 3.5 streaming or `parakeet-tdt_ctc-110m` models (you pick which). Audio never leaves your machine.
 
 ```
-mic -> WAV -> parakeet-server -> textfix.py -> clipboard paste (Ctrl+V)
+mic -> parakeet.cpp (libparakeet in-process, or parakeet-server over HTTP) -> textfix.py -> clipboard paste
+                                  \-> live text in a small floating widget while you speak (macOS)
 ```
 
 ## Requirements
 
 - Windows or macOS, and conda (or any Python 3.10+)
-- parakeet.cpp built from source, which gives you `parakeet-server` (`parakeet-server.exe` on Windows)
-- The `parakeet_realtime_eou_120m-v1` model as a GGUF file (see [mudler/parakeet-cpp-gguf](https://huggingface.co/mudler/parakeet-cpp-gguf)), or the server alias `eou-120m`
+- parakeet.cpp built from source. macOS uses `libparakeet` (a shared build, see "Models and backends"); Windows uses `parakeet-server.exe`
+- One or more GGUF models in a folder (default `~/models`), for example `parakeet_realtime_eou_120m-v1`, `nemotron-3.5-asr-streaming-0.6b` or `parakeet-tdt_ctc-110m` from [mudler/parakeet-cpp-gguf](https://huggingface.co/mudler/parakeet-cpp-gguf)
 
 ## Install
 
@@ -49,31 +50,75 @@ Run `conda activate parakeet311` in every new terminal before starting the scrip
 
 ## Run
 
-Set the two paths (or edit them at the top of `dictate.py`), then start it:
-
-```powershell
-# Windows
-$env:PARAKEET_MODEL  = "C:\models\eou-120m.gguf"
-$env:PARAKEET_SERVER = "C:\parakeet.cpp\build\examples\server\Release\parakeet-server.exe"
-python dictate.py
-```
+Put your GGUF models in one folder (default `~/models`, or set `PARAKEET_MODELS_DIR`), then pick one:
 
 ```sh
-# macOS
-export PARAKEET_MODEL=~/models/eou-120m.gguf
-export PARAKEET_SERVER=~/parakeet.cpp/build/examples/server/parakeet-server
-python dictate.py
+python dictate.py --list                        # the models in the folder
+python dictate.py --model nemotron --lang en    # a file name, or any unique part of one (case-insensitive)
+python dictate.py --model tdt_ctc-110m-q8
+python dictate.py                               # no --model: asks which one (or uses the only one)
 ```
 
-The script starts `parakeet-server` if it is not already running and stops it on exit. Server output goes to `parakeet-server.log`.
+Paths for each platform (or edit them at the top of `dictate.py`):
+
+```sh
+# macOS (libparakeet backend)
+export PARAKEET_MODELS_DIR=~/models
+export PARAKEET_LIB=~/parakeet.cpp/build-shared/libparakeet.dylib
+python dictate.py --model nemotron --lang en
+```
+
+```powershell
+# Windows (parakeet-server backend)
+$env:PARAKEET_MODELS_DIR = "C:\models"
+$env:PARAKEET_SERVER = "C:\parakeet.cpp\build\examples\server\Release\parakeet-server.exe"
+python dictate.py --model eou
+```
 
 | Key | Action |
 | --- | --- |
-| Hold **F9** (macOS: right **Option**) | Record; release to transcribe and paste |
+| Hold **F9** (macOS: right **Option**) | Record; release to paste |
 | **F8** | Cycle mode: `auto` -> `code` -> `prose` |
 | **F10** | Quit (or Ctrl+C) |
 
 On a MacBook the F-keys are media keys unless you hold Fn or turn on "Use F1, F2, etc. keys as standard function keys". Change any key with `PARAKEET_HOTKEY`, `PARAKEET_MODE_KEY` and `PARAKEET_EXIT_KEY` (names such as `f13`, `alt_r`, `cmd_r`).
+
+## Models and backends
+
+`--backend capi|server` (or `PARAKEET_BACKEND`) chooses how the model runs:
+
+| | `capi` (macOS default) | `server` (Windows default) |
+| --- | --- | --- |
+| How | `libparakeet` loaded in the script via ctypes | `parakeet-server` over HTTP; started for you and stopped on exit |
+| Streaming models | decoded **while you speak**: live text, real `<EOU>` events | decoded when you release the key; one full stop is added at the end |
+| Needs | a shared build of parakeet.cpp | the `parakeet-server` binary |
+
+Build the shared library once (add the flags you used for your other build, for example `-DPARAKEET_GGML_METAL=ON`):
+
+```sh
+cd ~/parakeet.cpp
+cmake -B build-shared -DPARAKEET_SHARED=ON
+cmake --build build-shared -j
+export PARAKEET_LIB=~/parakeet.cpp/build-shared/libparakeet.dylib
+```
+
+What each model does with the `capi` backend:
+
+| Model | Behaviour |
+| --- | --- |
+| `parakeet_realtime_eou_120m-v1` | streams; lowercase, no punctuation; raises `<EOU>` at pauses, which become full stops |
+| `nemotron-3.5-asr-streaming-0.6b` | streams; pick the language with `--lang` (`en`, `de`, `es`, `ja-JP`, `auto`) |
+| `parakeet-tdt_ctc-110m` | offline: decoded when you release the key; punctuates and capitalises itself |
+
+Models that punctuate and capitalise themselves don't need the extra full stop, and in code mode their punctuation and capitals are removed. With `--backend server`, `--model` can also be a name the server knows (for example `eou-120m`, downloaded on first use). A parakeet-server that is already running keeps the model it was started with.
+
+## Live transcription widget (macOS)
+
+A small floating pill at the bottom centre of the screen shows what is being transcribed while you hold the key, and disappears as the text is pasted. It never takes focus or mouse clicks, so the paste still goes to the app you were typing in.
+
+- With a streaming model on the `capi` backend the pill shows the live text (cleaned by `textfix`, so it matches what will be pasted). With an offline model or the server it shows "Listening..." and then "Transcribing...".
+- Turn it off with `--no-widget` or `PARAKEET_WIDGET=0`. Try it on its own with `python widget.py`.
+- If the pill can't be created, dictation continues without it.
 
 ## Modes
 
@@ -105,11 +150,11 @@ Try the rules without a microphone: `python textfix.py`
 
 ## Full stops and `<EOU>`
 
-The model marks the end of an utterance with an `<EOU>` token, but parakeet-server decodes offline and does not report it. So releasing the key is treated as the end of the utterance: the script appends `<EOU>`, which becomes a full stop in prose mode and is dropped in code mode (`EOU_IN_PROSE` / `EOU_IN_CODE` in `textfix.py`). For stops in the middle of a recording, say "full stop" or "question mark".
+The `parakeet_realtime_eou_120m-v1` model marks the end of an utterance with an `<EOU>` token. With the `capi` backend the script sees these events at your pauses and turns each one into a full stop in prose mode (dropped in code mode; `EOU_IN_PROSE` / `EOU_IN_CODE` in `textfix.py`). parakeet-server decodes offline and doesn't report them, so there the script adds one `<EOU>` when you release the key. An `<EOU>` right after text that already ends in `.`, `?` or `!` adds nothing. You can always say "full stop" or "question mark".
 
 ## Configuration
 
-- `dictate.py`: `MODEL`, `SERVER`, `PORT` (default 8080), `CODE_APPS`, and the env vars `PARAKEET_MODEL`, `PARAKEET_SERVER`, `PARAKEET_HOTKEY`, `PARAKEET_MODE_KEY`, `PARAKEET_EXIT_KEY`, `PARAKEET_MODE`.
+- `dictate.py`: `CODE_APPS`, `PORT` (default 8080), `TAIL_SILENCE`, and the env vars `PARAKEET_MODELS_DIR`, `PARAKEET_MODEL`, `PARAKEET_BACKEND`, `PARAKEET_LIB`, `PARAKEET_SERVER`, `PARAKEET_LANG`, `PARAKEET_WIDGET`, `PARAKEET_HOTKEY`, `PARAKEET_MODE_KEY`, `PARAKEET_EXIT_KEY`, `PARAKEET_MODE`. Command line: `--model`, `--list`, `--backend`, `--lang`, `--no-widget`.
 - `textfix.py`: `EOU_IN_PROSE`, `EOU_IN_CODE`, `MAIL_DOMAINS`, `VOCAB` (prose-only word fixes), `PERIOD_BLOCK`, and the `add(...)` / `case(...)` tables for spoken symbols and commands.
 
 ## macOS
@@ -123,13 +168,18 @@ The model marks the end of an utterance with an `<EOU>` token, but parakeet-serv
 
 ## Troubleshooting
 
-- **"parakeet-server did not start"**: read `parakeet-server.log`, or run `parakeet-server.exe --model <gguf> --port 8080` by hand. If you use the `eou-120m` alias, the first run downloads the model and can exceed the script's 60 s wait; run it by hand once first.
+- **"libparakeet not found"**: build the shared library (see "Models and backends") and set `PARAKEET_LIB`, or run with `--backend server`.
+- **"incompatible architecture" when loading libparakeet** (macOS): the library and your Python must both be arm64 (or both x86_64).
+- **"No .gguf files in ..."**: put models in that folder or set `PARAKEET_MODELS_DIR`. A `.gguf` that isn't a speech model (VAD, diarization) is refused when loaded.
+- **"parakeet-server did not start"** (`server` backend): read `parakeet-server.log`, or run `parakeet-server --model <gguf> --port 8080` by hand. A server alias such as `eou-120m` is downloaded on first use and can exceed the script's 60 s wait; run it by hand once first.
 - **Port already in use**: change `PORT`.
-- **Nothing is pasted into an admin window**: run the script as administrator.
-- **GPU backend problems**: parakeet.cpp documents `PARAKEET_DEVICE=cpu` to force CPU (documented for its CLI; not verified for the server).
+- **Nothing is pasted into an admin window** (Windows): run the script as administrator.
+- **GPU backend problems**: parakeet.cpp documents `PARAKEET_DEVICE=cpu` to force CPU (documented for its CLI; not verified for the library or the server).
 
 ## Files
 
-- `dictate.py`: hotkeys, microphone, server client, paste
+- `dictate.py`: hotkeys, microphone, model choice, the two backends, paste
+- `capi.py`: ctypes wrapper around libparakeet (streaming and offline decoding)
+- `widget.py`: macOS only: the floating live-transcription pill (AppKit)
 - `macos.py`: macOS only: hotkeys, Cmd+V and frontmost app via Quartz
 - `textfix.py`: the text rules (spoken punctuation, symbols, URLs, numbers, case commands)
